@@ -15,9 +15,9 @@ import static org.springframework.http.HttpStatus.*;
 @RestController
 class AuthController {
     record Credentials(String login, String password) {
-        String key() { return login.strip().toLowerCase(Locale.ROOT); }
+
         void validate() {
-            if (login == null || !login.strip().matches("[\\p{L}\\p{Nd}_.-]{3,50}") ||
+            if (login == null || !login.matches("[a-z]{3,50}") ||
                 password == null || password.isBlank() || password.length() < 8 || password.length() > 128)
                 throw new ResponseStatusException(BAD_REQUEST);
         }
@@ -32,6 +32,9 @@ class AuthController {
 
     AuthController(JdbcTemplate db) { this.db = db; }
 
+    @GetMapping("/auth/login-policy")
+    Map<String,String> policy() { return Map.of("pattern","[a-z]{3,50}"); }
+
     @Transactional
     @PostMapping("/auth/register")
     @ResponseStatus(CREATED)
@@ -41,7 +44,7 @@ class AuthController {
             INSERT INTO users(login,login_key,password_hash) VALUES(?,?,?)
             ON CONFLICT(login_key) DO NOTHING RETURNING user_id,login
             """, (r,i) -> new Account(r.getLong(1),r.getString(2)),
-            input.login().strip(), input.key(), encoder.encode(input.password()));
+            input.login(), input.login(), encoder.encode(input.password()));
         if (rows.isEmpty()) throw new ResponseStatusException(CONFLICT);
         return issue(rows.get(0));
     }
@@ -52,7 +55,7 @@ class AuthController {
         input.validate();
         record Entry(Account account, String hash) {}
         var rows = db.query("SELECT user_id,login,password_hash FROM users WHERE login_key=?",
-            (r,i) -> new Entry(new Account(r.getLong(1),r.getString(2)), r.getString(3)), input.key());
+            (r,i) -> new Entry(new Account(r.getLong(1),r.getString(2)), r.getString(3)), input.login());
         if (!encoder.matches(input.password(), rows.isEmpty() ? dummy : rows.get(0).hash()) || rows.isEmpty())
             throw new ResponseStatusException(UNAUTHORIZED);
         return issue(rows.get(0).account());
