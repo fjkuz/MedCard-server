@@ -59,3 +59,8 @@ CREATE TABLE IF NOT EXISTS intake_marks
 );
 CREATE INDEX IF NOT EXISTS marks_time ON intake_marks(status,planned_at);
 CREATE INDEX IF NOT EXISTS visit_time ON doctor_visits(user_id,visit_datetime);
+ALTER TABLE intake_marks ADD COLUMN IF NOT EXISTS planned_dose numeric(10,2);
+ALTER TABLE intake_marks ADD COLUMN IF NOT EXISTS planned_unit text;
+ALTER TABLE medication_courses ADD COLUMN IF NOT EXISTS revised_at timestamptz;
+ALTER TABLE medication_courses ADD COLUMN IF NOT EXISTS finished_at timestamptz;
+UPDATE medication_courses SET end_date=start_date+duration_days-1 WHERE duration_type='days' AND end_date IS NULL;

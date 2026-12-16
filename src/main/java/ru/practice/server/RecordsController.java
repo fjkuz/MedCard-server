@@ -17,19 +17,27 @@ class RecordsController {
     private final JdbcTemplate db;
     private static final ZoneId MOSCOW = ZoneId.of("Europe/Moscow");
 
-    RecordsController(AuthController auth, JdbcTemplate db) {
+    private final CourseService courses;
+    RecordsController(AuthController auth, JdbcTemplate db, CourseService courses) {
+        this.courses=courses;
         this.auth = auth;
         this.db = db;
     }
 
     record Change(String action, Long id, String name, String type, String description,
                   String specialist, String institution, String reason, String diagnosis,
-                  String note, LocalDateTime time, BigDecimal dose, String unit, String status, Long visitId) {}
+                  String note, LocalDateTime time, BigDecimal dose, String unit, String status, Long visitId,
+                  Long medicine, LocalDate start, LocalDate end, String times, String frequency,
+                  Integer gap, String weekdays, String duration, Integer days, BigDecimal stock,LocalDate focus) {}
 
     @GetMapping
-    @Transactional(readOnly = true)
-    Map<String,Object> load(@RequestHeader(value="Authorization",required=false) String header) {
-        return records(auth.me(header).id());
+    @Transactional
+    Map<String,Object> load(@RequestHeader(value="Authorization",required=false) String header,
+                            @RequestParam(required=false,name="focus") LocalDate focus) {
+        long user=auth.me(header).id();
+        db.queryForObject("SELECT user_id FROM users WHERE user_id=? FOR UPDATE",Long.class,user);
+        courses.sync(user,focus);
+        return records(user);
     }
 
     @PostMapping
@@ -40,6 +48,15 @@ class RecordsController {
         db.queryForObject("SELECT user_id FROM users WHERE user_id=? FOR UPDATE",Long.class,user);
         if (c.action == null) throw new ResponseStatusException(BAD_REQUEST);
         Long id = switch (c.action) {
+            case "course" -> courses.change(user,c,c.medicine==null?medicine(user,c):c.medicine);
+            case "finishCourse","deleteCourse" -> courses.change(user,c,null);
+            case "courseLink" -> {
+                courses.checkVisit(user,c.visitId);
+                changed(db.update("""
+                    UPDATE medication_courses SET visit_id=?,instructions=?,prescribed_at=? WHERE course_id=? AND user_id=?
+                    """,c.visitId,c.visitId==null?null:field(c.note,2000,false),c.visitId==null?null:LocalDate.now(MOSCOW),c.id,user));
+                yield c.id;
+            }
             case "medicine" -> medicine(user,c);
             case "snooze" -> {
                 changed(db.update("""
@@ -80,6 +97,7 @@ class RecordsController {
             case "deleteMedicine","deleteVisit","cancelIntake" -> remove(user,c);
             default -> throw new ResponseStatusException(BAD_REQUEST);
         };
+        courses.sync(user,c.focus);
         var data = records(user);
         data.put("saved",id);
         return data;
@@ -87,6 +105,7 @@ class RecordsController {
 
     private Map<String,Object> records(long user) {
         Map<String,Object> data = new HashMap<>();
+        data.put("courses",courses.list(user));
         data.put("meds",db.queryForList("""
             SELECT medication_id AS id,name,type,description FROM medications
             WHERE user_id=? ORDER BY lower(name),medication_id
@@ -97,7 +116,7 @@ class RecordsController {
             FROM doctor_visits WHERE user_id=? ORDER BY visit_datetime
             """,user));
         data.put("intakes",db.queryForList("""
-            SELECT i.intake_id AS id,c.medication_id AS medicine,m.name,c.visit_id AS visit,c.instructions,c.dosage AS dose,c.dosage_unit AS unit,
+            SELECT i.intake_id AS id,c.course_id AS course,c.medication_id AS medicine,m.name,c.visit_id AS visit,c.instructions,coalesce(i.planned_dose,c.dosage) AS dose,coalesce(i.planned_unit,c.dosage_unit) AS unit,
              to_char(i.planned_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI') AS time,
              coalesce(i.status,CASE WHEN now()>=i.planned_at+interval '15 minutes' THEN 'missed' ELSE 'planned' END) AS status,
              to_char(i.postponed_until AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI:SS') AS postponed
@@ -127,9 +146,10 @@ class RecordsController {
 
     private Long medicine(long user,Change c) {
         String name=field(c.name,100,true), type=field(c.type,30,true), desc=field(c.description,2000,false);
-        if (c.id==null) return db.queryForObject("""
+        if (c.id==null || "course".equals(c.action)) return db.queryForObject("""
             INSERT INTO medications(user_id,name,type,description) VALUES(?,?,?,?) RETURNING medication_id
             """,Long.class,user,name,type,desc);
+        courses.checkType(user,c.id,type);
         changed(db.update("UPDATE medications SET name=?,type=?,description=? WHERE medication_id=? AND user_id=?",
                 name,type,desc,c.id,user));
         return c.id;
@@ -156,18 +176,20 @@ class RecordsController {
         OffsetDateTime date=time(c);
         if (c.dose==null || c.dose.signum()<=0 || c.dose.scale()>2 ||
                 c.dose.compareTo(new BigDecimal("99999999.99"))>0) throw new ResponseStatusException(BAD_REQUEST);
+        this.courses.checkMedicine(user,c.id,c.unit);
         var courses=db.queryForList("""
             INSERT INTO medication_courses(user_id,medication_id,dosage,dosage_unit,intake_times,start_date,
-                periodicity,duration_type,duration_days)
-            SELECT user_id,medication_id,?,?,ARRAY[?::time],?,'daily','days',1
+                periodicity,duration_type,duration_days,end_date)
+            SELECT user_id,medication_id,?,?,ARRAY[?::time],?,'daily','days',1,?
             FROM medications WHERE medication_id=? AND user_id=? RETURNING course_id
-            """,Long.class,c.dose,field(c.unit,20,true),date.toLocalTime(),date.toLocalDate(),c.id,user);
+            """,Long.class,c.dose,field(c.unit,20,true),date.toLocalTime(),date.toLocalDate(),date.toLocalDate(),c.id,user);
         changed(courses.size());
         return db.queryForObject("INSERT INTO intake_marks(course_id,planned_at) VALUES(?,?) RETURNING intake_id",
                 Long.class,courses.get(0),date);
     }
 
     private Long mark(long user,Change c) {
+        if("taken".equals(c.status))courses.checkStock(user,c.id);
         if (!"taken".equals(c.status) && !"missed".equals(c.status)) throw new ResponseStatusException(BAD_REQUEST);
         changed(db.update("""
             UPDATE intake_marks i SET status=?,postponed_until=NULL,actual_at=CASE WHEN ?='taken' THEN now() END,reviewed_at=now()

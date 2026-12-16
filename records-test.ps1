@@ -60,3 +60,55 @@ $null=Invoke-RecordTest @{current='wrong';login=$login} 403 $token '/me/credenti
 $null=Invoke-RecordTest @{current=$pass;login=$login+'a';password=$pass+'a'} 204 $token '/me/credentials'
 $null=Invoke-RecordTest $null 401
 $null=Invoke-RecordTest @{login=$login+'a';password=$pass+'a'} 200 '' '/auth/login'
+$token=New-TestSession
+$m=(Invoke-RecordTest @{action='medicine';name='Курс';type='Капсулы'}).saved
+$course=@{action='course';medicine=$m;dose='1';unit='шт.';times='19:00,08:00';start='2099-01-01';frequency='interval';gap=2;duration='days';days=5}
+$r=Invoke-RecordTest $course
+$id=$r.saved
+if($r.intakes.Count -ne 6 -or $r.courses[0].times -ne '08:00,19:00' -or $r.courses[0].end -ne '2099-01-05'){throw 'interval'}
+$null=Invoke-RecordTest $course 404 $other
+$null=Invoke-RecordTest @{action='deleteCourse';id=$id} 404 $other
+$course.id=$id
+$course.times='08:00,08:00'
+$null=Invoke-RecordTest $course 400
+$course.times='10:00'
+$course.frequency='weekdays'
+$course.weekdays='1,2,3'
+$course.duration='date'
+$course.end='2099-01-07'
+$r=Invoke-RecordTest $course
+if($r.intakes.Count -ne 3){throw 'weekdays'}
+$course.unit='мл'
+$null=Invoke-RecordTest $course 400
+$null=Invoke-RecordTest @{action='medicine';id=$m;name='Курс';type='Капли'} 422
+$visit=(Invoke-RecordTest @{action='visit';specialist='Врач';time=$future}).saved
+$r=Invoke-RecordTest @{action='courseLink';id=$id;visitId=$visit;note='Назначение'}
+if($r.courses[0].visit -ne $visit){throw 'link'}
+$r=Invoke-RecordTest @{action='finishCourse';id=$id}
+if($r.intakes.Count -or $r.courses[0].status -ne 'completed'){throw 'finish'}
+$yesterday=(Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
+$b=@{action='course';medicine=$m;dose=1;unit='шт.';times='09:30';start=$yesterday;frequency='daily';duration='stock';stock=1}
+$r=Invoke-RecordTest $b
+$b.id=$r.saved
+$i=$r.intakes[0].id
+$r=Invoke-RecordTest @{action='mark';id=$i;status='taken'}
+if(($r.courses|Where-Object id -eq $b.id).remaining -ne 0 -or [datetime]$r.intakes[-1].time -gt (Get-Date)){throw 'stock'}
+$r=Invoke-RecordTest @{action='mark';id=$i;status='missed'}
+if($r.intakes.Count -lt 60){throw 'restore'}
+$b.duration='unlimited'
+$b.dose=2
+$r=Invoke-RecordTest $b
+if($r.intakes[0].dose -ne 1 -or $r.intakes[-1].dose -ne 2){throw 'history'}
+$r=Invoke-RecordTest $null 200 $token '/records?focus=2098-01-03'
+if([datetime]$r.intakes[-1].time -lt [datetime]'2098-01-03'){throw 'focus'}
+$r=Invoke-RecordTest @{action='deleteCourse';id=$b.id}
+if($r.intakes.Count -or $r.courses.Count -ne 1 -or $r.meds.Count -ne 1){throw 'cascade'}
+$r=Invoke-RecordTest @{action='course';name='Новое';type='Капли';dose=2;unit='кап.';times='06:00,07:00';start=$yesterday;frequency='daily';duration='stock';stock=2}
+if($r.meds.Count -ne 2){throw 'inline medicine'}
+$first=$r.intakes[0].id
+$second=$r.intakes[1].id
+$null=Invoke-RecordTest @{action='mark';id=$first;status='taken'}
+$null=Invoke-RecordTest @{action='mark';id=$second;status='taken'} 400
+$null=Invoke-RecordTest @{action='course';name='Новое';type='Капли';dose=2;unit='кап.';times='06:00';start=$yesterday;frequency='daily';duration='stock';stock=1} 400
+$r=Invoke-RecordTest $null
+if($r.meds.Count -ne 2){throw 'rollback'}
