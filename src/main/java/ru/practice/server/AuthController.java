@@ -33,7 +33,7 @@ class AuthController {
     AuthController(JdbcTemplate db) { this.db = db; }
 
     @GetMapping("/auth/login-policy")
-    Map<String,String> policy() { return Map.of("pattern","[a-z]{3,50}", "name","required"); }
+    Map<String,String> policy() { return Map.of("pattern","[a-z]{3,50}", "name","required","credentials","enabled"); }
 
     @Transactional
     @PostMapping("/auth/register")
@@ -87,6 +87,26 @@ class AuthController {
         if (name==null || name.isBlank() || name.strip().length()>80 || name.chars().anyMatch(Character::isISOControl))
             throw new ResponseStatusException(BAD_REQUEST);
         return name.strip();
+    }
+
+    record Update(String current, String login, String password) {}
+
+    @PostMapping("/me/credentials")
+    @ResponseStatus(NO_CONTENT)
+    @Transactional
+    void credentials(@RequestHeader(value="Authorization",required=false) String header,
+                     @RequestBody Update change) {
+        Account a=me(header);
+        String hash=db.queryForObject("SELECT password_hash FROM users WHERE user_id=? AND session_hash=? FOR UPDATE",
+            String.class,a.id(),sessionKey(header));
+        if(change.current()==null || !encoder.matches(change.current(),hash))
+            throw new ResponseStatusException(FORBIDDEN);
+        String login=change.login()==null?a.login():change.login();
+        new Credentials(login,change.password()==null?change.current():change.password(),null).validate();
+        try {
+            db.update("UPDATE users SET login=?,password_hash=?,session_hash=NULL,expires_at=NULL WHERE user_id=?",
+                login,change.password()==null?hash:encoder.encode(change.password()),a.id());
+        } catch(org.springframework.dao.DuplicateKeyException ex) {throw new ResponseStatusException(CONFLICT);}
     }
 
     record Profile(String name) {}

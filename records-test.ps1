@@ -41,3 +41,22 @@ $null=Invoke-RecordTest @{action='cancelIntake';id=$i}
 $null=Invoke-RecordTest @{action='cancelIntake';id=$j}
 $r=Invoke-RecordTest @{action='deleteMedicine';id=$m}
 if($r.meds.Count + $r.visits.Count + $r.intakes.Count){throw 'deletion'}
+$login='qa'+([guid]::NewGuid().ToString() -replace '[^a-f]','')
+$pass=[guid]::NewGuid().ToString()
+$token=(Invoke-RecordTest @{login=$login;password=$pass;name='Проверка'} 201 '' '/auth/register').token
+$m=(Invoke-RecordTest @{action='medicine';name='Пример';type='Капсулы'}).saved
+$i=(Invoke-RecordTest @{action='schedule';id=$m;time=$past;dose=1;unit='мг'}).saved
+$r=Invoke-RecordTest @{action='snooze';id=$i}
+if(!$r.intakes[0].postponed){throw 'snooze'}
+$v=(Invoke-RecordTest @{action='visit';specialist='Врач';time=$future}).saved
+$r=Invoke-RecordTest @{action='move';id=$v;time='2099-12-03T11:00'}
+if($r.visits[0].status -ne 'moved' -or $r.visits[1].previous -ne $v){throw 'move'}
+$foreign=(Invoke-RecordTest @{action='visit';specialist='Врач';time=$future} 200 $other).saved
+$null=Invoke-RecordTest @{action='link';id=$i;visitId=$foreign} 404
+$r=Invoke-RecordTest @{action='link';id=$i;visitId=$r.saved;note='тест'}
+if(!$r.intakes[0].visit){throw 'link'}
+$null=Invoke-RecordTest @{action='link';id=$i}
+$null=Invoke-RecordTest @{current='wrong';login=$login} 403 $token '/me/credentials'
+$null=Invoke-RecordTest @{current=$pass;login=$login+'a';password=$pass+'a'} 204 $token '/me/credentials'
+$null=Invoke-RecordTest $null 401
+$null=Invoke-RecordTest @{login=$login+'a';password=$pass+'a'} 200 '' '/auth/login'

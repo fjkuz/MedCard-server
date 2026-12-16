@@ -24,7 +24,7 @@ class RecordsController {
 
     record Change(String action, Long id, String name, String type, String description,
                   String specialist, String institution, String reason, String diagnosis,
-                  String note, LocalDateTime time, BigDecimal dose, String unit, String status) {}
+                  String note, LocalDateTime time, BigDecimal dose, String unit, String status, Long visitId) {}
 
     @GetMapping
     @Transactional(readOnly = true)
@@ -41,6 +41,38 @@ class RecordsController {
         if (c.action == null) throw new ResponseStatusException(BAD_REQUEST);
         Long id = switch (c.action) {
             case "medicine" -> medicine(user,c);
+            case "snooze" -> {
+                changed(db.update("""
+                    UPDATE intake_marks i SET postponed_until=date_trunc('second',now())+interval '15 minutes'
+                    FROM medication_courses c WHERE c.course_id=i.course_id AND c.user_id=? AND i.intake_id=?
+                      AND i.planned_at<=now() AND i.status IS NULL
+                    """,user,c.id));
+                yield c.id;
+            }
+            case "link" -> {
+                if(c.visitId!=null && !Boolean.TRUE.equals(db.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM doctor_visits WHERE visit_id=? AND user_id=?)",Boolean.class,c.visitId,user)))
+                    throw new ResponseStatusException(NOT_FOUND);
+                changed(db.update("""
+                    UPDATE medication_courses c SET visit_id=?,instructions=?,prescribed_at=?
+                    FROM intake_marks i WHERE i.course_id=c.course_id AND i.intake_id=? AND c.user_id=?
+                    """,c.visitId,c.visitId==null?null:field(c.note,2000,false),
+                    c.visitId==null?null:LocalDate.now(MOSCOW),c.id,user));
+                yield c.id;
+            }
+            case "move" -> {
+                OffsetDateTime target=time(c);
+                if(!target.isAfter(OffsetDateTime.now())) throw new ResponseStatusException(BAD_REQUEST);
+                changed(db.update("""
+                    UPDATE doctor_visits SET status='moved' WHERE user_id=? AND visit_id=? AND status='planned'
+                      AND visit_datetime<>?
+                    """,user,c.id,target));
+                yield db.queryForObject("""
+                    INSERT INTO doctor_visits(user_id,visit_datetime,specialist,institution,reason,additional_info,previous_visit_id)
+                    SELECT user_id,?,specialist,institution,reason,additional_info,visit_id FROM doctor_visits
+                    WHERE visit_id=? AND user_id=? RETURNING visit_id
+                    """,Long.class,target,c.id,user);
+            }
             case "visit" -> visit(user,c);
             case "schedule" -> schedule(user,c);
             case "mark" -> mark(user,c);
@@ -60,15 +92,15 @@ class RecordsController {
             WHERE user_id=? ORDER BY lower(name),medication_id
             """,user));
         data.put("visits",db.queryForList("""
-            SELECT visit_id AS id,specialist,institution,reason,diagnosis,additional_info AS note,status,
+            SELECT visit_id AS id,previous_visit_id AS previous,specialist,institution,reason,diagnosis,additional_info AS note,status,
              to_char(visit_datetime AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI') AS time
             FROM doctor_visits WHERE user_id=? ORDER BY visit_datetime
             """,user));
         data.put("intakes",db.queryForList("""
-            SELECT i.intake_id AS id,c.medication_id AS medicine,m.name,c.dosage AS dose,c.dosage_unit AS unit,
+            SELECT i.intake_id AS id,c.medication_id AS medicine,m.name,c.visit_id AS visit,c.instructions,c.dosage AS dose,c.dosage_unit AS unit,
              to_char(i.planned_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI') AS time,
              coalesce(i.status,CASE WHEN now()>=i.planned_at+interval '15 minutes' THEN 'missed' ELSE 'planned' END) AS status,
-             to_char(i.postponed_until AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI') AS postponed
+             to_char(i.postponed_until AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI:SS') AS postponed
             FROM intake_marks i JOIN medication_courses c USING(course_id)
             JOIN medications m ON m.medication_id=c.medication_id AND m.user_id=c.user_id
             WHERE c.user_id=? ORDER BY i.planned_at
@@ -114,7 +146,7 @@ class RecordsController {
         changed(db.update("""
             UPDATE doctor_visits SET visit_datetime=?,specialist=?,institution=?,reason=?,diagnosis=?,additional_info=?,
              status=CASE WHEN visit_datetime<>? THEN 'planned' ELSE status END
-            WHERE visit_id=? AND user_id=?
+            WHERE visit_id=? AND user_id=? AND status<>'moved'
             """,date,doctor,clinic,reason,diagnosis,note,date,c.id,user));
         return c.id;
     }
@@ -138,7 +170,7 @@ class RecordsController {
     private Long mark(long user,Change c) {
         if (!"taken".equals(c.status) && !"missed".equals(c.status)) throw new ResponseStatusException(BAD_REQUEST);
         changed(db.update("""
-            UPDATE intake_marks i SET status=?,actual_at=CASE WHEN ?='taken' THEN now() END,reviewed_at=now()
+            UPDATE intake_marks i SET status=?,postponed_until=NULL,actual_at=CASE WHEN ?='taken' THEN now() END,reviewed_at=now()
             FROM medication_courses c WHERE i.course_id=c.course_id AND c.user_id=? AND i.intake_id=?
               AND i.planned_at<=now()
             """,c.status,c.status,user,c.id));
@@ -148,7 +180,7 @@ class RecordsController {
     private Long result(long user,Change c) {
         if (!"attended".equals(c.status) && !"missed".equals(c.status)) throw new ResponseStatusException(BAD_REQUEST);
         changed(db.update("""
-            UPDATE doctor_visits SET status=? WHERE user_id=? AND visit_id=? AND visit_datetime<=now()
+            UPDATE doctor_visits SET status=? WHERE user_id=? AND visit_id=? AND status<>'moved' AND visit_datetime<=now()
             """,c.status,user,c.id));
         return c.id;
     }
