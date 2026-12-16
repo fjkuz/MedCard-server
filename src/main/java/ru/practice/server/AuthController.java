@@ -33,7 +33,7 @@ class AuthController {
     AuthController(JdbcTemplate db) { this.db = db; }
 
     @GetMapping("/auth/login-policy")
-    Map<String,String> policy() { return Map.of("pattern","[a-z]{3,50}", "name","required","credentials","enabled","courses","enabled"); }
+    Map<String,String> policy() { return Map.of("pattern","[a-z]{3,50}", "name","required","credentials","enabled","courses","enabled","review","enabled"); }
 
     @Transactional
     @PostMapping("/auth/register")

@@ -112,3 +112,14 @@ $null=Invoke-RecordTest @{action='mark';id=$second;status='taken'} 400
 $null=Invoke-RecordTest @{action='course';name='Новое';type='Капли';dose=2;unit='кап.';times='06:00';start=$yesterday;frequency='daily';duration='stock';stock=1} 400
 $r=Invoke-RecordTest $null
 if($r.meds.Count -ne 2){throw 'rollback'}
+$token=New-TestSession
+$m=(Invoke-RecordTest @{action='medicine';name='Проверка пропуска';type='Таблетки'}).saved
+$r=Invoke-RecordTest @{action='schedule';id=$m;time=$past;dose='1';unit='шт.'}
+$i=$r.saved
+if($r.intakes[0].status -ne 'missed' -or $r.intakes[0].reviewed -ne $false){throw 'pending review'}
+$null=Invoke-RecordTest @{action='mark';id=$i;status='missed'} 404 $other
+$null=Invoke-RecordTest @{action='mark';id=$i;status='missed'}
+$r=Invoke-RecordTest $null
+if($r.intakes[0].status -ne 'missed' -or !$r.intakes[0].reviewed){throw 'review persistence'}
+$r=Invoke-RecordTest @{action='mark';id=$i;status='taken'}
+if($r.intakes[0].status -ne 'taken' -or !$r.intakes[0].reviewed){throw 'review correction'}

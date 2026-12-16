@@ -118,6 +118,7 @@ class RecordsController {
         data.put("intakes",db.queryForList("""
             SELECT i.intake_id AS id,c.course_id AS course,c.medication_id AS medicine,m.name,c.visit_id AS visit,c.instructions,coalesce(i.planned_dose,c.dosage) AS dose,coalesce(i.planned_unit,c.dosage_unit) AS unit,
              to_char(i.planned_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI') AS time,
+             (i.reviewed_at IS NOT NULL) AS reviewed,
              coalesce(i.status,CASE WHEN now()>=i.planned_at+interval '15 minutes' THEN 'missed' ELSE 'planned' END) AS status,
              to_char(i.postponed_until AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD"T"HH24:MI:SS') AS postponed
             FROM intake_marks i JOIN medication_courses c USING(course_id)
