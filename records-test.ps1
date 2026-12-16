@@ -10,7 +10,7 @@ function Invoke-RecordTest($body,$expected=200,$key=$token,$path='/records') {
     return $r.Content|ConvertFrom-Json
 }
 function New-TestSession {
-    (Invoke-RecordTest @{login="qatest$([guid]::NewGuid().ToString() -replace '[^a-f]','')";password=[guid]::NewGuid().ToString()} 201 '' '/auth/register').token
+    (Invoke-RecordTest @{name="Тест";login="qatest$([guid]::NewGuid().ToString() -replace '[^a-f]','')";password=[guid]::NewGuid().ToString()} 201 '' '/auth/register').token
 }
 $token=New-TestSession
 $other=New-TestSession

@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS users
 (
     user_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     login varchar(50) NOT NULL,
-    login_key varchar(100) UNIQUE NOT NULL,
+    name varchar(80),
     password_hash text NOT NULL,
     zone_id text NOT NULL DEFAULT 'Europe/Moscow',
     session_hash varchar(64) UNIQUE,

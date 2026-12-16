@@ -14,7 +14,7 @@ import static org.springframework.http.HttpStatus.*;
 /** Регистрация и вход создают новую сессию на 24 часа. */
 @RestController
 class AuthController {
-    record Credentials(String login, String password) {
+    record Credentials(String login, String password, String name) {
 
         void validate() {
             if (login == null || !login.matches("[a-z]{3,50}") ||
@@ -22,7 +22,7 @@ class AuthController {
                 throw new ResponseStatusException(BAD_REQUEST);
         }
     }
-    record Account(long id, String login) {}
+    record Account(long id, String login, String name) {}
     record Session(String token, Account account) {}
     private final JdbcTemplate db;
     private final SecureRandom rng = new SecureRandom();
@@ -33,7 +33,7 @@ class AuthController {
     AuthController(JdbcTemplate db) { this.db = db; }
 
     @GetMapping("/auth/login-policy")
-    Map<String,String> policy() { return Map.of("pattern","[a-z]{3,50}"); }
+    Map<String,String> policy() { return Map.of("pattern","[a-z]{3,50}", "name","required"); }
 
     @Transactional
     @PostMapping("/auth/register")
@@ -41,10 +41,10 @@ class AuthController {
     Session register(@RequestBody Credentials input) {
         input.validate();
         var rows = db.query("""
-            INSERT INTO users(login,login_key,password_hash) VALUES(?,?,?)
-            ON CONFLICT(login_key) DO NOTHING RETURNING user_id,login
-            """, (r,i) -> new Account(r.getLong(1),r.getString(2)),
-            input.login(), input.login(), encoder.encode(input.password()));
+            INSERT INTO users(login,name,password_hash) VALUES(?,?,?)
+            ON CONFLICT(login) DO NOTHING RETURNING user_id,login,name
+            """, (r,i) -> new Account(r.getLong(1),r.getString(2),r.getString(3)),
+            input.login(), validName(input.name()), encoder.encode(input.password()));
         if (rows.isEmpty()) throw new ResponseStatusException(CONFLICT);
         return issue(rows.get(0));
     }
@@ -54,8 +54,8 @@ class AuthController {
     Session login(@RequestBody Credentials input) {
         input.validate();
         record Entry(Account account, String hash) {}
-        var rows = db.query("SELECT user_id,login,password_hash FROM users WHERE login_key=?",
-            (r,i) -> new Entry(new Account(r.getLong(1),r.getString(2)), r.getString(3)), input.login());
+        var rows = db.query("SELECT user_id,login,name,password_hash FROM users WHERE login=?",
+            (r,i) -> new Entry(new Account(r.getLong(1),r.getString(2),r.getString(3)), r.getString(4)), input.login());
         if (!encoder.matches(input.password(), rows.isEmpty() ? dummy : rows.get(0).hash()) || rows.isEmpty())
             throw new ResponseStatusException(UNAUTHORIZED);
         return issue(rows.get(0).account());
@@ -83,10 +83,28 @@ class AuthController {
         return digest(header.substring(7));
     }
 
+    private String validName(String name) {
+        if (name==null || name.isBlank() || name.strip().length()>80 || name.chars().anyMatch(Character::isISOControl))
+            throw new ResponseStatusException(BAD_REQUEST);
+        return name.strip();
+    }
+
+    record Profile(String name) {}
+
+    @PostMapping("/me/name")
+    @Transactional
+    Account rename(@RequestHeader(value="Authorization",required=false) String header,
+                   @RequestBody Profile profile) {
+        Account account=me(header);
+        String name=validName(profile.name());
+        db.update("UPDATE users SET name=? WHERE user_id=?",name,account.id());
+        return new Account(account.id(),account.login(),name);
+    }
+
     @GetMapping("/me")
     Account me(@RequestHeader(value="Authorization", required=false) String header) {
-        return db.query("SELECT user_id,login FROM users WHERE session_hash=? AND expires_at>now()",
-            (r,i) -> new Account(r.getLong(1),r.getString(2)), sessionKey(header))
+        return db.query("SELECT user_id,login,name FROM users WHERE session_hash=? AND expires_at>now()",
+            (r,i) -> new Account(r.getLong(1),r.getString(2),r.getString(3)), sessionKey(header))
             .stream().findFirst().orElseThrow(() -> new ResponseStatusException(UNAUTHORIZED));
     }
 
