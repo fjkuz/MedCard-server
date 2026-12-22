@@ -18,7 +18,7 @@ class AuthController {
 
         void validate() {
             if (login == null || !login.matches("[a-z]{3,50}") ||
-                password == null || password.isBlank() || password.length() < 8 || password.length() > 128)
+                password == null || password.isBlank() || password.length() < 8 || password.length() > 50)
                 throw new ResponseStatusException(BAD_REQUEST);
         }
     }
